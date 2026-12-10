@@ -1,0 +1,54 @@
+name: CI
+
+# The merge gate of this repository. It runs on every pull request, whatever
+# the base branch and whatever files changed (no `paths` filter: a workflow
+# that is skipped reports no status, so it could not be required). The last
+# job, `ci`, is the one status to require: it fails when a job it needs failed
+# or was cancelled; a skipped job does not fail it.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # api/ and cli/ are two npm packages; Node 18 as api/Dockerfile.
+  build:
+    name: build (${{ matrix.package }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        package: [api, cli]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 18
+          cache: npm
+          cache-dependency-path: ${{ matrix.package }}/package-lock.json
+      - name: Install
+        working-directory: ${{ matrix.package }}
+        run: npm ci
+      - name: Build (tsc)
+        working-directory: ${{ matrix.package }}
+        run: npm run build
+
+  ci:
+    name: ci
+    if: always()
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every needed job passed or was skipped
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e 'all(.[]; .result == "success" or .result == "skipped")' > /dev/null
