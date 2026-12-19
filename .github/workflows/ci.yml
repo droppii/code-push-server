@@ -16,8 +16,39 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # A pull request that changes only documentation (Markdown, docs/, LICENSE,
+  # CODEOWNERS) runs no build, lint or test; `ci` still reports.
+  changes:
+    name: docs only?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.diff.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+      - name: Changed files are all documentation
+        id: diff
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          DOCS: '\.md$|^docs/|^LICENSE$|^(\.github/|docs/)?CODEOWNERS$'
+          NOT_DOCS: '^\.engineering/|^\.github/workflows/|^docs/.*\.(js|mjs|cjs|ts|gs)$'
+        run: |
+          docs_only=false
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git diff --name-only "$BASE_SHA" HEAD > changed.txt
+            code=$(grep -E "$NOT_DOCS" changed.txt; grep -vE "$DOCS" changed.txt) || true
+            if [ -s changed.txt ] && [ -z "$code" ]; then docs_only=true; fi
+            echo "$(wc -l < changed.txt) changed files; documentation only: $docs_only"
+          fi
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+
   # api/ and cli/ are two npm packages; Node 18 as api/Dockerfile.
   build:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     name: build (${{ matrix.package }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -42,7 +73,7 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [build]
+    needs: [changes, build]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
